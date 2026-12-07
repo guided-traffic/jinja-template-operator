@@ -32,6 +32,7 @@ examples/
 hack/
   govulncheck-diff.sh           # PR gate: called vulnerabilities new relative to the base revision
   trivy-diff.sh                 # PR gate: image findings new relative to the base revision's image
+  verify-release-tooling.mjs    # PR gate: release notes render with the locked semantic-release plugins
 test/
   integration/                  # envtest suite, build tag `integration`
   e2e/                          # Kind + Helm suite, build tag `e2e`
@@ -168,6 +169,7 @@ Design notes behind the non-obvious parts:
 | `make coverage-merge` / `coverage-json` | Merge unit+integration, write the shields.io badge JSON | |
 | `make gosec` / `make vuln` | gosec scan / govulncheck | `make vuln` fails on every called vulnerability |
 | `make vuln-diff BASE_REF=<ref>` | govulncheck at `HEAD` and `<ref>`, fail only on vulnerabilities `<ref>` does not have | The pull-request gate, see [CI and release](#ci-and-release). Each revision is scanned with the Go toolchain its `go.mod` declares |
+| `make test-release-tooling` | Render release notes with the installed semantic-release plugins | Needs `npm ci` on the Node.js major in [.nvmrc](.nvmrc) first; see [CI and release](#ci-and-release) |
 | `make docker-build` / `docker-push` / `docker-buildx` | Image via [Containerfile](Containerfile) | `IMG` defaults to `guidedtraffic/jinja-template-operator:latest` |
 | `make kind-create` / `kind-load` / `kind-delete` | Kind cluster `jinja-operator-test` | |
 
@@ -204,9 +206,12 @@ make sync-helm-crd     # copies the CRD into the chart and injects the Helm labe
 | `cyclomatic-complexity` | `make cyclo` + step summary |
 | `malware-scan` / `container-malware-scan` | ClamAV over the source tree; Trivy (`vuln,secret,misconfig`, CRITICAL/HIGH, fixed only) over the built image. On pull requests the base commit's image is built and scanned too and [hack/trivy-diff.sh](hack/trivy-diff.sh) fails only on findings the change introduces; on push to `main` every finding fails. The Trivy DB download retries and falls back from `mirror.gcr.io` to `ghcr.io` |
 | `coverage-report` | Merges profiles, writes `.github/badges/coverage.json`, comments the diff vs. `main` on PRs |
-| `semantic-release` | Only on push to `main`, after all other jobs pass |
+| `release-tooling` | `npm ci`, then `make test-release-tooling`: [hack/verify-release-tooling.mjs](hack/verify-release-tooling.mjs) loads commit-analyzer and release-notes-generator the way semantic-release loads them and renders release notes for a synthetic commit set with the [.releaserc.json](.releaserc.json) configuration. Fails when the notes cannot be rendered or come out without their sections, so an incompatible semantic-release/preset bump goes red on its PR |
+| `semantic-release` | Only on push to `main`, after all other jobs pass. Installs with `npm ci` from [package-lock.json](package-lock.json) on the Node.js version in [.nvmrc](.nvmrc), the same set `release-tooling` verified |
 
 Releases follow [Conventional Commits](https://www.conventionalcommits.org/) via semantic-release ([.releaserc.json](.releaserc.json)): commit analysis → release notes → GitHub release → a `chore(release): x.y.z [skip ci]` commit carrying the updated coverage badge.
+
+The release toolchain is pinned in [package.json](package.json) and locked in [package-lock.json](package-lock.json); Node.js is pinned in [.nvmrc](.nvmrc) for both Node jobs (Node 26 needs `libatomic1`, which the runner image lacks, so both jobs install it first). `package.json` deliberately does not list `@semantic-release/commit-analyzer` or `@semantic-release/release-notes-generator`: semantic-release 26 brings both, and a root entry shadows the bundled version. That is how the 2026-10 outage happened (release-notes-generator 14 with conventional-changelog-writer 8 against conventionalcommits 10, which needs writer 9: empty notes with 10.3.0, `Missing helper` with 10.4.1). Renovate writes the lockfile with npm 11 (`constraints.npm` in [renovate.json](renovate.json)), because npm 12 up to 12.2.3 cannot write a lockfile with semantic-release 26 in the tree (`EALLOWREMOTE`, npm/cli#9800).
 
 Publishing a GitHub release triggers `.github/workflows/build.yml` ("Release Docker & Helm"):
 

@@ -202,6 +202,10 @@ HELM_CHART_DIR = deploy/helm/jinja-template-operator
 CRD_SOURCE = config/crd/bases/jto.gtrfc.com_jinjatemplates.yaml
 CRD_HELM_TARGET = $(HELM_CHART_DIR)/templates/crd.yaml
 
+.PHONY: test-release-tooling
+test-release-tooling: ## Render release notes with the installed semantic-release plugins (needs npm ci).
+	node hack/verify-release-tooling.mjs
+
 .PHONY: sync-helm-crd
 sync-helm-crd: ## Sync generated CRD into Helm chart (single source of truth: config/crd/bases/).
 	@echo "Syncing CRD to Helm chart..."

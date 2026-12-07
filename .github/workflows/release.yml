@@ -880,9 +880,41 @@ jobs:
           docker rmi "$IMAGE" "$BASE_IMAGE" || true
           git worktree remove --force "$RUNNER_TEMP/base" || true
 
+  # Renders release notes with the exact semantic-release dependency set on
+  # every PR. semantic-release itself runs only on push to main, after a bump
+  # has merged, so a preset/writer mismatch used to surface as a failed (or
+  # silently note-less) release instead of a red check on the bump PR
+  # (hack/verify-release-tooling.mjs explains the 2026-10 incident).
+  release-tooling:
+    name: Release Tooling
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The Node binaries from 26 on link libatomic.so.1, which the runner image
+      # does not ship; without it node exits 127 and setup-node fails.
+      - name: Install the shared libraries Node needs
+        run: sudo apt-get update && sudo apt-get install -y libatomic1
+
+      # The one Node pin, shared with the semantic-release job.
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
+        run: npm audit signatures
+
+      - name: Verify release tooling renders release notes
+        run: make test-release-tooling
+
   semantic-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [malware-scan, container-malware-scan, gosec, govulncheck, linter, cyclomatic-complexity, unit-tests, integration-tests, e2e-tests, coverage-report]
+    needs: [malware-scan, container-malware-scan, gosec, govulncheck, linter, cyclomatic-complexity, unit-tests, integration-tests, e2e-tests, coverage-report, release-tooling]
     name: Semantic Release
     runs-on: self-hosted
     permissions:
@@ -925,13 +957,19 @@ jobs:
             echo "⚠️ Coverage badge not found, using existing file"
           fi
 
+      - name: Install the shared libraries Node needs
+        run: sudo apt-get update && sudo apt-get install -y libatomic1
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "lts/*"
+          node-version-file: .nvmrc
 
+      # npm ci installs exactly package-lock.json, so a release run cannot
+      # resolve a different semantic-release dependency set than the
+      # release-tooling check verified.
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
         run: npm audit signatures
