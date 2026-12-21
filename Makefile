@@ -203,7 +203,7 @@ CRD_SOURCE = config/crd/bases/jto.gtrfc.com_jinjatemplates.yaml
 CRD_HELM_TARGET = $(HELM_CHART_DIR)/templates/crd.yaml
 
 .PHONY: test-release-tooling
-test-release-tooling: ## Render release notes with the installed semantic-release plugins (needs npm ci).
+test-release-tooling: ## Render notes and publish a release against local stand-ins with the installed semantic-release plugins (needs npm ci).
 	node hack/verify-release-tooling.mjs
 
 .PHONY: sync-helm-crd

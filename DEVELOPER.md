@@ -32,7 +32,7 @@ examples/
 hack/
   govulncheck-diff.sh           # PR gate: called vulnerabilities new relative to the base revision
   trivy-diff.sh                 # PR gate: image findings new relative to the base revision's image
-  verify-release-tooling.mjs    # PR gate: release notes render with the locked semantic-release plugins
+  verify-release-tooling.mjs    # PR gate: the locked semantic-release plugins render notes and publish a release
 test/
   integration/                  # envtest suite, build tag `integration`
   e2e/                          # Kind + Helm suite, build tag `e2e`
@@ -169,7 +169,7 @@ Design notes behind the non-obvious parts:
 | `make coverage-merge` / `coverage-json` | Merge unit+integration, write the shields.io badge JSON | |
 | `make gosec` / `make vuln` | gosec scan / govulncheck | `make vuln` fails on every called vulnerability |
 | `make vuln-diff BASE_REF=<ref>` | govulncheck at `HEAD` and `<ref>`, fail only on vulnerabilities `<ref>` does not have | The pull-request gate, see [CI and release](#ci-and-release). Each revision is scanned with the Go toolchain its `go.mod` declares |
-| `make test-release-tooling` | Render release notes with the installed semantic-release plugins | Needs `npm ci` on the Node.js major in [.nvmrc](.nvmrc) first; see [CI and release](#ci-and-release) |
+| `make test-release-tooling` | Render release notes and run a whole release against local stand-ins with the installed semantic-release plugins | Needs `npm ci` on the Node.js major in [.nvmrc](.nvmrc) first; see [CI and release](#ci-and-release) |
 | `make docker-build` / `docker-push` / `docker-buildx` | Image via [Containerfile](Containerfile) | `IMG` defaults to `guidedtraffic/jinja-template-operator:latest` |
 | `make kind-create` / `kind-load` / `kind-delete` | Kind cluster `jinja-operator-test` | |
 
@@ -206,7 +206,7 @@ make sync-helm-crd     # copies the CRD into the chart and injects the Helm labe
 | `cyclomatic-complexity` | `make cyclo` + step summary |
 | `malware-scan` / `container-malware-scan` | ClamAV over the source tree; Trivy (`vuln,secret,misconfig`, CRITICAL/HIGH, fixed only) over the built image. On pull requests the base commit's image is built and scanned too and [hack/trivy-diff.sh](hack/trivy-diff.sh) fails only on findings the change introduces; on push to `main` every finding fails. The Trivy DB download retries and falls back from `mirror.gcr.io` to `ghcr.io` |
 | `coverage-report` | Merges profiles, writes `.github/badges/coverage.json`, comments the diff vs. `main` on PRs |
-| `release-tooling` | `npm ci`, then `make test-release-tooling`: [hack/verify-release-tooling.mjs](hack/verify-release-tooling.mjs) loads commit-analyzer and release-notes-generator the way semantic-release loads them and renders release notes for a synthetic commit set with the [.releaserc.json](.releaserc.json) configuration. Fails when the notes cannot be rendered or come out without their sections, so an incompatible semantic-release/preset bump goes red on its PR |
+| `release-tooling` | `npm ci`, then `make test-release-tooling`: [hack/verify-release-tooling.mjs](hack/verify-release-tooling.mjs) loads commit-analyzer and release-notes-generator the way semantic-release loads them and renders release notes for a synthetic commit set with the [.releaserc.json](.releaserc.json) configuration. Fails when the notes cannot be rendered or come out without their sections, so an incompatible semantic-release/preset bump goes red on its PR. It then runs semantic-release itself, from `verifyConditions` to `publish`, against a bare git repository in a temporary directory and a local HTTP stand-in for the GitHub API, and checks the release commit, the tag and the published release: the only PR check that runs `@semantic-release/git` and `@semantic-release/github`. Not covered: the real GitHub API and the permissions of the app token |
 | `semantic-release` | Only on push to `main`, after all other jobs pass. Installs with `npm ci` from [package-lock.json](package-lock.json) on the Node.js version in [.nvmrc](.nvmrc), the same set `release-tooling` verified |
 
 Releases follow [Conventional Commits](https://www.conventionalcommits.org/) via semantic-release ([.releaserc.json](.releaserc.json)): commit analysis → release notes → GitHub release → a `chore(release): x.y.z [skip ci]` commit carrying the updated coverage badge.
@@ -218,7 +218,11 @@ Publishing a GitHub release triggers `.github/workflows/build.yml` ("Release Doc
 1. Multi-tag image build and push to Docker Hub with provenance, SBOM and Docker Scout scan.
 2. Chart `version`/`appVersion` and `image.tag` are rewritten from the release tag, the chart is packaged and pushed to the `gh-pages` branch, which serves the Helm repo at `https://guided-traffic.github.io/jinja-template-operator/`.
 
-Dependency updates come from Renovate ([renovate.json](renovate.json)), run by [.github/workflows/renovate.yml](.github/workflows/renovate.yml) once a day or on manual dispatch. Indirect Go module updates are deliberately not automated. Minor and patch updates automerge once all required checks pass (Go modules, Go toolchain, Docker images, Helm, GitHub Actions, the npm semantic-release toolchain, and the `# renovate:`-annotated tools), security updates regardless of type; major updates, except GitHub Actions, wait for review. `rebaseWhen: auto` rebases automerge PRs that fall behind `main`, so a PR that went red because of `main` (a missing tool update, a fix in another PR, a flaky download) is retested without manual action.
+Dependency updates come from Renovate ([renovate.json](renovate.json)), run by [.github/workflows/renovate.yml](.github/workflows/renovate.yml) once a day or on manual dispatch. Indirect Go module updates are deliberately not automated. Every update automerges once the required checks of the `main` ruleset pass, majors included (they carry the label `major-update`): `automerge` is set at the top of the file, not per manager, so a dependency type no rule names cannot end up waiting for a manual merge. What may merge is therefore decided by the checks; a dependency no check exercises needs a check or a rule of its own. One is excluded for that reason: `constraints.npm` in `renovate.json`, because no check runs the npm it selects. There is no limit on open or new PRs, so an update that stays red holds back no other.
+
+Two groups keep updates together that only work together. The semantic-release packages share one branch, majors included, because separate branches produce a lockfile `npm ci` rejects. The `k8s.io` modules and controller-runtime share one branch per update type: a new Kubernetes minor stays red until the controller-runtime release built for it joins the branch, while patch releases of the current minor merge from a branch of their own.
+
+`rebaseWhen: auto` rebases automerge PRs that fall behind `main`, so a PR that went red because of `main` (a missing tool update, a fix in another PR, a flaky download) is retested without manual action.
 
 Why the vulnerability gates compare against the base revision on pull requests: an advisory is published against code already on `main`, so it fails every open PR at once — including each Renovate PR that fixes only part of it (a Go toolchain release and a `golang.org/x/net` release for the same HTTP/2 advisory arrive as two PRs). A gate on the absolute state would block all of them until someone merges the fixes by hand. The comparison keeps the PR gate about the change; the absolute gate stays on `main`, where it blocks `semantic-release` until the fixes are merged.
 

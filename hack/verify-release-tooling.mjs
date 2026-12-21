@@ -1,8 +1,10 @@
 // Verifies that the semantic-release dependency set in package.json can still
-// produce a release: it drives the two plugins whose contract has broken before
-// (commit-analyzer and release-notes-generator, each loading the
+// produce a release. Steps 1 and 2 drive the two plugins whose contract has
+// broken before (commit-analyzer and release-notes-generator, each loading the
 // conventionalcommits preset) through the exact plugin configuration in
-// .releaserc.json, against a synthetic commit set.
+// .releaserc.json, against a synthetic commit set. Step 3 runs semantic-release
+// itself with the same configuration, from verifyConditions to publish, against
+// a local git remote and a local stand-in for the GitHub API.
 //
 // Why this exists: the release job is the only place the npm dependencies are
 // exercised, and it runs on pushes to main - after a Renovate bump has merged.
@@ -16,15 +18,26 @@
 // notes with the writer the release job loads - so an incompatible bump goes
 // red in PR CI instead of on main.
 //
+// Step 3 exists because Renovate merges majors on its own once the required
+// checks pass: @semantic-release/git and @semantic-release/github run in no
+// other PR check, so without it their majors would be green untested.
+//
 // Run via: make test-release-tooling (CI: the release-tooling job).
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { Writable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const RELEASERC_URL = new URL("../.releaserc.json", import.meta.url);
 const NVMRC_URL = new URL("../.nvmrc", import.meta.url);
+const REPOSITORY = "guided-traffic/jinja-template-operator";
+const REPOSITORY_URL = `https://github.com/${REPOSITORY}.git`;
 
 // Both workflow jobs that run Node install the version pinned in .nvmrc, so a
 // run on another major tests a runtime the release job never uses: the plugins'
@@ -127,9 +140,7 @@ const context = {
   commits: COMMITS,
   logger,
   cwd: process.cwd(),
-  options: {
-    repositoryUrl: "https://github.com/guided-traffic/jinja-template-operator.git",
-  },
+  options: { repositoryUrl: REPOSITORY_URL },
   lastRelease: { gitTag: "v1.0.0", gitHead: COMMITS[0].hash, version: "1.0.0" },
   nextRelease: { gitTag: "v2.0.0", gitHead: COMMITS[3].hash, version: "2.0.0" },
 };
@@ -184,14 +195,156 @@ const mustContain = [
   "add a RawObject output kind",
   "rename spec.output.key",
 ];
-for (const needle of mustContain) {
-  if (!notes.includes(needle)) {
-    fail(
-      `rendered release notes are missing "${needle}" - the writer/preset pair renders incomplete notes\n--- rendered notes ---\n${notes}`,
-    );
+function assertNotes(rendered, origin) {
+  for (const needle of mustContain) {
+    if (!rendered?.includes(needle)) {
+      fail(
+        `${origin} are missing "${needle}" - the writer/preset pair renders incomplete notes\n--- rendered notes ---\n${rendered}`,
+      );
+    }
   }
 }
+assertNotes(notes, "rendered release notes");
 
 console.log("OK: release tooling renders release notes");
 console.log(`    analyzeCommits -> ${releaseType}`);
 console.log(`    generateNotes  -> ${notes.length} chars, all sections present`);
+
+// Step 3: a whole release, the way the semantic-release job runs it. Only the
+// two ends are replaced: git rewrites https://github.com/ to a bare repository
+// in a temporary directory, and GITHUB_API_URL points at an HTTP server in this
+// process. GIT_ALLOW_PROTOCOL makes git refuse every transport but file://, so
+// this run cannot push to the real repository whatever a plugin does.
+const BADGE = ".github/badges/coverage.json";
+const sandbox = mkdtempSync(join(tmpdir(), "verify-release-"));
+process.on("exit", () => rmSync(sandbox, { recursive: true, force: true }));
+
+const remote = join(sandbox, "remote", `${REPOSITORY}.git`);
+const work = join(sandbox, "work");
+const gitEnv = {
+  PATH: process.env.PATH,
+  HOME: sandbox,
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_SYSTEM: "/dev/null",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: `url.${pathToFileURL(join(sandbox, "remote")).href}/.insteadOf`,
+  GIT_CONFIG_VALUE_0: "https://github.com/",
+  GIT_AUTHOR_NAME: "verify-release-tooling",
+  GIT_AUTHOR_EMAIL: "verify@example.invalid",
+  GIT_COMMITTER_NAME: "verify-release-tooling",
+  GIT_COMMITTER_EMAIL: "verify@example.invalid",
+};
+const git = (cwd, ...args) =>
+  execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
+
+mkdirSync(remote, { recursive: true });
+git(remote, "init", "--quiet", "--bare", "--initial-branch=main");
+mkdirSync(join(work, dirname(BADGE)), { recursive: true });
+writeFileSync(join(work, ".releaserc.json"), JSON.stringify(releaserc));
+writeFileSync(join(work, BADGE), "{}\n");
+git(work, "init", "--quiet", "--initial-branch=main");
+git(work, "remote", "add", "origin", REPOSITORY_URL);
+git(work, "add", ".releaserc.json", BADGE);
+git(work, "commit", "--quiet", "--message=chore: initial commit");
+git(work, "tag", "v1.0.0");
+for (const { message } of COMMITS) {
+  git(work, "commit", "--quiet", "--allow-empty", `--message=${message}`);
+}
+git(work, "push", "--quiet", "--tags", "origin", "main");
+// The release job overwrites the badge with the one the coverage job measured;
+// @semantic-release/git commits that change.
+writeFileSync(join(work, BADGE), '{"message":"100%"}\n');
+// Plugins and presets that are not found next to the core resolve from the cwd.
+symlinkSync(
+  fileURLToPath(new URL("../node_modules", import.meta.url)),
+  join(work, "node_modules"),
+);
+
+const requests = [];
+let published;
+const api = createServer(async (request, response) => {
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  const route = `${request.method} ${request.url}`;
+  requests.push(route);
+  const reply = (status, data) => {
+    response.writeHead(status, { "content-type": "application/json" });
+    response.end(JSON.stringify(data));
+  };
+  if (route === `GET /repos/${REPOSITORY}`) {
+    reply(200, {
+      full_name: REPOSITORY,
+      clone_url: REPOSITORY_URL,
+      permissions: { push: true },
+    });
+  } else if (route === `POST /repos/${REPOSITORY}/releases`) {
+    published = JSON.parse(body);
+    reply(201, { id: 1, html_url: "https://example.invalid/release" });
+  } else {
+    reply(404, { message: "not implemented by verify-release-tooling" });
+  }
+});
+await new Promise((resolve) => api.listen(0, "127.0.0.1", resolve));
+
+let log = "";
+const sink = () =>
+  new Writable({
+    write(chunk, _encoding, done) {
+      log += chunk;
+      done();
+    },
+  });
+const failRelease = (message, cause) =>
+  fail(
+    `${message}\n--- API requests ---\n${requests.join("\n")}\n--- semantic-release log ---\n${log}`,
+    cause,
+  );
+
+const { default: semanticRelease } = await import("semantic-release");
+let result;
+try {
+  result = await semanticRelease(
+    { ci: false, repositoryUrl: REPOSITORY_URL },
+    {
+      cwd: work,
+      env: {
+        ...gitEnv,
+        GITHUB_TOKEN: "stand-in",
+        GITHUB_API_URL: `http://127.0.0.1:${api.address().port}`,
+      },
+      stdout: sink(),
+      stderr: sink(),
+    },
+  );
+} catch (error) {
+  failRelease("semantic-release threw - the release job would fail", error);
+}
+api.close();
+
+if (result?.nextRelease?.version !== "2.0.0") {
+  failRelease(
+    `semantic-release released "${result?.nextRelease?.version}" - expected "2.0.0"`,
+  );
+}
+if (published?.tag_name !== "v2.0.0") {
+  failRelease(
+    `@semantic-release/github published "${published?.tag_name}" - expected "v2.0.0"`,
+  );
+}
+assertNotes(published.body, "notes of the published GitHub release");
+if (git(remote, "tag", "--list", "v2.0.0") !== "v2.0.0") {
+  failRelease("the tag v2.0.0 did not reach the remote");
+}
+const [subject, ...files] = git(
+  remote, "show", "--format=%s", "--name-only", "main",
+).split("\n").filter(Boolean);
+if (subject !== "chore(release): 2.0.0 [skip ci]" || files.join() !== BADGE) {
+  failRelease(
+    `@semantic-release/git pushed "${subject}" with [${files}] - expected the release commit with [${BADGE}]`,
+  );
+}
+
+console.log("OK: semantic-release publishes a release end to end");
+console.log(`    git    -> ${subject}, tag v2.0.0`);
+console.log(`    github -> release ${published.tag_name}, ${published.body.length} chars of notes`);

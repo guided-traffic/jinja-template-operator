@@ -2,20 +2,21 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
-    ":semanticCommits",
-    ":automergeDigest",
-    ":automergeBranch"
+    ":semanticCommits"
   ],
   "schedule": ["at any time"],
   "timezone": "Europe/Berlin",
   "labels": [
     "dependencies"
   ],
+  "automerge": true,
   "platformAutomerge": true,
   "automergeType": "pr",
   "automergeStrategy": "squash",
   "ignoreTests": false,
-  "prConcurrentLimit": 5,
+  "prConcurrentLimit": 0,
+  "prHourlyLimit": 0,
+  "branchConcurrentLimit": 0,
   "rebaseWhen": "auto",
   "minimumReleaseAge": "3 days",
   "description": "constraints.npm: Renovate writes package-lock.json with npm 11, the major the Node.js of .nvmrc bundles and CI runs. Without it Renovate takes the newest npm, and npm 12 up to 12.2.3 refuses the registry tarball of every package with bundleDependencies (npm itself, which semantic-release 26 pulls in) with EALLOWREMOTE while it writes a lockfile (npm/cli#9800), so the PR arrives without its lockfile and npm ci fails. Move it with the Node.js update that bundles npm 12.",
@@ -39,6 +40,16 @@
   ],
   "packageRules": [
     {
+      "description": "Major updates: label them. They merge like every other update once the required checks of the main ruleset are green (automerge, above); the label only makes them easy to find afterwards",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "labels": [
+        "dependencies",
+        "major-update"
+      ]
+    },
+    {
       "description": "Go toolchain: group every Go version bump (go.mod directive, Containerfile golang image, workflow GO_VERSION, release badge) into one atomic PR so they never diverge. timestamp-optional: Docker Hub tags carry no releaseTimestamp in this setup; with the v44 default (timestamp-required) the Containerfile update is marked pending forever and gets split out of the group, leaving the group PR unbuildable (go.mod ahead of builder image)",
       "matchPackageNames": [
         "golang"
@@ -53,72 +64,6 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "Go toolchain: automerge minor and patch updates after CI passes",
-      "matchPackageNames": [
-        "golang"
-      ],
-      "matchDatasources": [
-        "golang-version",
-        "docker"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Go toolchain: require manual review for major updates",
-      "matchPackageNames": [
-        "golang"
-      ],
-      "matchDatasources": [
-        "golang-version",
-        "docker"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "Go modules (direct): automerge minor and patch updates after CI passes",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "require"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Go modules (direct): require manual review for major updates",
-      "matchManagers": [
-        "gomod"
-      ],
-      "matchDepTypes": [
-        "require"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
       "description": "Go modules (indirect): keep DISABLED (Renovate default). Blanket indirect updates + gomodTidy cause cyclic up/down-grade PRs (tidy resets versions the pruned module graph doesn't require). Transitive CVEs are instead fixed by an explicit one-time pin in go.mod (go get <dep>@<fixed>), which stays stable because Renovate never touches indirect deps.",
       "matchManagers": [
         "gomod"
@@ -129,112 +74,43 @@
       "enabled": false
     },
     {
-      "description": "Docker base images (non-Go): automerge minor and patch updates",
-      "matchManagers": [
-        "dockerfile"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Docker base images: require manual review for major updates",
-      "matchManagers": [
-        "dockerfile"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "GitHub Actions: automerge minor and patch updates",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "GitHub Actions: automerge major updates",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Helm charts: automerge minor and patch updates",
-      "matchManagers": [
-        "helm-values",
-        "helmv3"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Helm charts: require manual review for major updates",
-      "matchManagers": [
-        "helm-values",
-        "helmv3"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "automerge": false,
-      "labels": [
-        "dependencies",
-        "major-update"
-      ]
-    },
-    {
-      "description": "npm (semantic-release toolchain, CI only): automerge minor and patch updates after CI passes",
-      "matchManagers": [
-        "npm"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
-    },
-    {
-      "description": "Group Kubernetes-related Go dependencies",
+      "description": "Kubernetes Go modules and controller-runtime: one branch. A new Kubernetes minor does not build until the controller-runtime release made for it is out (k8s.io 0.38 moved to structured-merge-diff/v7, controller-runtime 0.25 is built on v6), so the branch stays red until then; Renovate adds that release to it, the pipeline reruns and the branch merges. separateMinorPatch keeps the patch releases of the current minor in a branch of their own, so they do not wait with it",
       "matchManagers": [
         "gomod"
       ],
-      "groupName": "Kubernetes Go modules",
-      "groupSlug": "k8s-go-modules",
       "matchPackageNames": [
         "/^k8s.io//",
         "/^sigs.k8s.io//"
-      ]
+      ],
+      "groupName": "Kubernetes Go modules",
+      "groupSlug": "k8s-go-modules",
+      "separateMinorPatch": true
     },
     {
-      "description": "Use 'fix' instead of 'chore' for dependency updates",
-      "semanticCommitType": "fix",
-      "matchUpdateTypes": [
-        "minor",
-        "patch",
-        "digest",
-        "pin"
-      ]
+      "description": "npm (semantic-release and its plugins): one branch, majors included. semantic-release pins the major of its own plugins, so a plugin major and the semantic-release release that moves to it belong together: with semantic-release 26.0.3 in one branch and @semantic-release/github 13 in another, npm wrote a package-lock.json that npm ci rejects. Release Tooling, a required check, installs the tree and publishes a release with it against local stand-ins",
+      "matchManagers": [
+        "npm"
+      ],
+      "groupName": "semantic-release toolchain",
+      "groupSlug": "semantic-release-toolchain",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "constraints.npm in this file: never update it. No check runs the npm it selects (CI uses the npm Node.js bundles), so the pull request is green even when that npm cannot write package-lock.json, and it would merge on its own. See the description at the top for when to move it",
+      "matchManagers": [
+        "renovate-config"
+      ],
+      "matchDepNames": [
+        "npm"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Use 'fix' instead of 'chore' for dependency updates, majors included: they change the shipped binary, so they cut a release",
+      "matchPackageNames": [
+        "*"
+      ],
+      "semanticCommitType": "fix"
     },
     {
       "description": "GitHub Actions: use 'chore' instead of 'fix' for updates",
@@ -244,11 +120,10 @@
       "semanticCommitType": "chore"
     },
     {
-      "description": "semantic-release and all plugins: use 'chore' commit type",
-      "matchPackageNames": [
-        "semantic-release",
-        "/^@semantic-release//",
-        "conventional-changelog-conventionalcommits"
+      "description": "npm and Node (the semantic-release toolchain): use 'chore' instead of 'fix'. They run in CI only and reach neither the image nor the chart, so a 'fix' would cut an operator release that changes nothing",
+      "matchManagers": [
+        "npm",
+        "nvm"
       ],
       "semanticCommitType": "chore"
     },
@@ -261,20 +136,6 @@
         "!golang"
       ],
       "semanticCommitType": "chore"
-    },
-    {
-      "description": "CI tools pinned via '# renovate:' annotations: automerge minor and patch updates after CI passes. The Go toolchain PR can depend on them (static analysers must read the new Go's export data); with rebaseWhen=auto it is retested once they are merged",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchPackageNames": [
-        "!golang"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "automerge": true
     }
   ],
   "customManagers": [

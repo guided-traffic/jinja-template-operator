@@ -880,11 +880,12 @@ jobs:
           docker rmi "$IMAGE" "$BASE_IMAGE" || true
           git worktree remove --force "$RUNNER_TEMP/base" || true
 
-  # Renders release notes with the exact semantic-release dependency set on
-  # every PR. semantic-release itself runs only on push to main, after a bump
-  # has merged, so a preset/writer mismatch used to surface as a failed (or
-  # silently note-less) release instead of a red check on the bump PR
-  # (hack/verify-release-tooling.mjs explains the 2026-10 incident).
+  # Renders release notes and runs a whole release against local stand-ins with
+  # the exact semantic-release dependency set on every PR. The semantic-release
+  # job runs only on push to main, after a bump has merged, so a preset/writer
+  # mismatch used to surface as a failed (or silently note-less) release instead
+  # of a red check on the bump PR (hack/verify-release-tooling.mjs explains the
+  # 2026-10 incident).
   release-tooling:
     name: Release Tooling
     runs-on: self-hosted
@@ -909,7 +910,7 @@ jobs:
       - name: Verify the integrity of provenance attestations and registry signatures for installed dependencies
         run: npm audit signatures
 
-      - name: Verify release tooling renders release notes
+      - name: Verify release tooling renders notes and publishes a release
         run: make test-release-tooling
 
   semantic-release:
