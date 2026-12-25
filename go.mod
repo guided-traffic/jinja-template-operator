@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/go-logr/logr v1.4.4
-	github.com/guided-traffic/gonja v1.0.67
+	github.com/guided-traffic/gonja v1.0.70
 	github.com/miekg/dns v1.1.74
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/zap v1.28.0
